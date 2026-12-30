@@ -25,3 +25,18 @@ test("malformed layouts cannot duplicate or remove sections", () => {
   assert.deepEqual(result.specialties, defaultOrder.specialties);
   assert.deepEqual(result.schrothGuide, defaultOrder.schrothGuide);
 });
+
+test("legacy service lists gain dry needling without replacing edited cards or order", () => {
+  const services = [
+    { number: "04", title: "Saved scoliosis title", detail: "Saved scoliosis detail" },
+    { number: "01", title: "Saved orthopedic title", detail: "Saved orthopedic detail" },
+  ];
+  const normalized = normalizeContent({ services, layoutOrder: { specialties: ["firstVisit", "tmj"] } });
+  assert.deepEqual(normalized.services.slice(0, 2), services);
+  assert.equal(normalized.services[2].title, "Dry needling");
+  assert.equal(normalized.layoutOrder.specialties[0], "firstVisit");
+  assert.equal(normalized.layoutOrder.specialties.at(-1), "dryNeedling");
+  assert.equal(normalizeContent(normalized).services.length, 3);
+  const edited = { ...normalized, dryNeedlingAnswer: "Saved dry needling answer", services: normalized.services.map(s => s.number === "05" ? { ...s, title: "Saved dry needling", detail: "Saved dry needling detail" } : s).reverse() };
+  assert.deepEqual(normalizeContent(edited), edited);
+});

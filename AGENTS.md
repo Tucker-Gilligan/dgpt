@@ -11,3 +11,5 @@
 - These are repository/process guards, not hosting-side access controls. Do not claim branch protection is enforced by Sites.
 
 - Run `npm run content:snapshot -- production outputs/pre-release.json` before production and `npm run content:verify -- production outputs/pre-release.json` afterward. Resolve differences without overwriting administrator edits. Keep the PATCH revision check and history triggers in every release and rollback. QA is currently public by explicit user request.
+
+- QA reads production's public content on each page request. Keep that path read-only. Use QA `/admin` and `/?draft=1` for isolated tests. Never commit a copy of live editor text as a way to sync environments. Include an edit-preservation test for any new field, service, or layout option.

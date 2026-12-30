@@ -2,6 +2,26 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
 
+import { register } from "node:module";
+import { defaultContent } from "../lib/site-content.ts";
+
+// Exercise the built Worker on Node with the same fixture in D1 and on the
+// public GET. The headline is deliberately different from the build defaults.
+const fixture = { ...defaultContent, heroTitle: "Live headline", heroNote: "Published fees", hours: "Thursday afternoon" };
+const loader = `
+  export async function resolve(id, context, next) {
+    if (id === "cloudflare:workers") return { url: "data:text/javascript,export const env=globalThis.testBindings", shortCircuit: true };
+    return next(id, context);
+  }`;
+register("data:text/javascript," + encodeURIComponent(loader));
+globalThis.testBindings = {
+  DB: { prepare: () => ({ bind: () => ({ first: async () => ({ value: JSON.stringify(fixture), revision: 7 }) }) }) },
+};
+const nativeFetch = globalThis.fetch;
+globalThis.fetch = (url, ...args) => String(url).endsWith("/api/content")
+  ? Promise.resolve(Response.json(fixture, { headers: { "X-Content-Revision": "7" } }))
+  : nativeFetch(url, ...args);
+
 async function render() {
   const workerUrl = new URL("../dist/server/index.js", import.meta.url);
   workerUrl.searchParams.set("test", `${process.pid}-${Date.now()}`);
@@ -30,13 +50,20 @@ test("server-renders the Dynamic Gains homepage", async () => {
 
   const html = await response.text();
   assert.match(html, /<title>Dynamic Gains Physical Therapy \| Denville, NJ<\/title>/i);
-  assert.match(html, /Move better\./);
+  assert.match(response.headers.get("cache-control"), /no-store/);
+  assert.match(html, /Live headline/);
+  assert.match(html, /Thursday afternoon/);
   assert.match(html, /Feel like yourself\./);
   assert.match(html, /Orthopedic physical therapy/);
   assert.match(html, /TMJ therapy/);
   assert.match(html, /Vestibular rehabilitation/);
   assert.match(html, /Schroth &amp; scoliosis care/);
-  assert.match(html, /In-network with Blue Cross Blue Shield/);
+  assert.match(html, /Dry needling/);
+  assert.match(html, /href="#dry-needling-details"/);
+  assert.match(html, /What is dry needling/);
+  assert.match(html, /No medication is injected/);
+  assert.match(html, /Published fees/);
+  assert.doesNotMatch(html, /In-network with Blue Cross Blue Shield|Hours: \[coming soon\]/);
   assert.doesNotMatch(html, /Medicare and OON insurance will be accepted/i);
 });
 
