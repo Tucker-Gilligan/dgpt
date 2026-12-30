@@ -12,7 +12,10 @@ Module._load = function(id, ...args) { return id === 'cloudflare:workers' ? { en
 for (const extension of ['.ts', '.tsx']) Module._extensions[extension] = (module, filename) => module._compile(ts.transpileModule(fs.readFileSync(filename, 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX, esModuleInterop: true } }).outputText, filename);
 const { defaultContent, normalizeContent } = require('../lib/site-content.ts');
 const { changedFields } = require('../lib/content-edits.ts');
-const { SitePage } = require('../app/page.tsx');
+const { SitePage } = require('../app/site-page.tsx');
+const manifest = require('../.openai/hosting.json');
+const targets = require('../environments.json');
+manifest.project_id = targets.production.projectId;
 const route = require('../app/api/content/route.ts');
 function database() {
   const sql = new DatabaseSync(':memory:');
@@ -61,4 +64,77 @@ test('all editor text, links, service descriptions and saved order reach the ren
   assert.ok(html.indexOf('saved-schrothExpect') < html.indexOf('saved-schrothBring'));
   assert.ok(html.indexOf('Saved title 3') < html.indexOf('Saved title 0'));
   assert.ok(html.includes('href="#schroth-details"'), 'Renamed service keeps its specialty link');
+  assert.ok(html.includes('href="#dry-needling-details"'), 'Renamed dry needling service keeps its specialty link');
+});
+
+test('production reads local data only, including with QA query parameters', async t => {
+  const sql = database();
+  t.after(() => sql.close());
+  const remote = t.mock.method(global, 'fetch', async () => { throw Error('unexpected fetch'); });
+  const read = await route.GET(request('GET', null, false, '?draft=1'));
+  assert.equal(read.headers.get('X-Content-Source'), 'production');
+  assert.equal((await read.json()).heroTitle, 'Saved headline');
+  assert.equal((await route.PATCH(request('PATCH', {revision: 0, changes: {phone: '543'}}, true, '?draft=1'))).status, 403);
+  assert.equal(remote.mock.calls.length, 0);
+  sql.exec('DELETE FROM site_content');
+  assert.equal((await route.GET(request('GET'))).status, 503);
+});
+
+test('QA refresh follows public edits and never publishes QA data, even with a matching revision', async t => {
+  const sql = database();
+  t.after(() => sql.close());
+  manifest.project_id = targets.qa.projectId;
+  for (const id of ['../lib/public-content.ts', '../app/api/content/route.ts']) delete require.cache[require.resolve(id)];
+  const qa = require('../app/api/content/route.ts');
+  const before = sql.prepare('SELECT * FROM site_content').get();
+  const published = structuredClone(defaultContent);
+  delete published.dryNeedlingAnswer;
+  published.services = published.services.filter(s => s.number !== '05').reverse();
+  published.layoutOrder.specialties = published.layoutOrder.specialties.filter(s => s !== 'dryNeedling').reverse();
+  published.heroTitle = 'Current production';
+  let revision = 1;
+  const remote = t.mock.method(global, 'fetch', async () => Response.json(published, { headers: { 'X-Content-Revision': String(revision) } }));
+  const first = await qa.GET(request('GET', null, true, '?any=1'));
+  assert.equal(first.headers.get('X-Content-Source'), 'production');
+  assert.equal(first.headers.get('X-Content-Revision'), '1');
+  const firstData = await first.json();
+  assert.deepEqual(firstData.services.slice(0, -1), published.services);
+  assert.equal(firstData.services.at(-1).number, '05');
+  assert.deepEqual(firstData.layoutOrder.specialties, [...published.layoutOrder.specialties, 'dryNeedling']);
+  revision++;
+  Object.assign(published, firstData, { heroTitle: 'New production headline', dryNeedlingAnswer: 'Updated by the clinic' });
+  published.services.at(-1).detail = 'Newly edited information';
+  published.services.reverse();
+  const second = await qa.GET(request('GET'));
+  assert.equal(second.headers.get('X-Content-Revision'), '2');
+  assert.deepEqual(await second.json(), published);
+  assert.deepEqual(sql.prepare('SELECT * FROM site_content').get(), before);
+  const input = { revision: 0, changes: { heroTitle: 'Test edit' } };
+  assert.equal((await qa.PATCH(request('PATCH', input))).status, 403);
+  assert.equal((await qa.PATCH(request('PATCH', input, true, '?draft=1'))).status, 200);
+  const local = await qa.GET(request('GET', null, false, '?draft=1'));
+  assert.equal(local.headers.get('X-Content-Source'), 'qa-draft');
+  assert.equal((await local.json()).heroTitle, 'Test edit');
+  assert.deepEqual(await (await qa.GET(request('GET'))).json(), published);
+  assert.equal((await qa.GET(request('GET', null, false, '?history=1'))).status, 401);
+  assert.equal(remote.mock.calls.length, 3);
+  for (const { arguments: [url, init] } of remote.mock.calls) {
+    assert.equal(url, targets.production.url + '/api/content');
+    assert.equal(init.method, 'GET');
+    assert.equal(init.headers, undefined);
+    assert.equal(init.body, undefined);
+    assert.equal(init.credentials, 'omit');
+    assert.equal(init.redirect, 'error');
+    assert.equal(init.cache, 'no-store');
+  }
+  for (const failure of [
+    () => Promise.reject(Error('timeout')),
+    () => Response.json({}, { headers: { 'X-Content-Revision': '2' } }),
+    () => Response.json(published),
+    () => Response.json(published, { status: 503 }),
+  ]) {
+    remote.mock.mockImplementation(failure);
+    assert.equal((await qa.GET(request('GET'))).status, 503);
+    assert.equal((await (await qa.GET(request('GET', null, false, '?draft=1'))).json()).heroTitle, 'Test edit');
+  }
 });
